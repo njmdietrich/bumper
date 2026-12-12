@@ -38,23 +38,19 @@ sort order. Holding a prefix keeps its position. The result is re-checked with
 ``check-dex-strings.py`` and the patch is refused if the table is out of order.
 
 Usage:
-    MQTT_CERT_SHA256=<reviewed DER digest> patch-mqtt-trust.py SRC.apk DST.apk [--force]
+    patch-mqtt-trust.py SRC.apk DST.apk [--force]
 """
 
 import argparse
 import base64
 import hashlib
 from importlib import import_module
-import os
 import struct
 import sys
 import zipfile
 import zlib
 from pathlib import Path
 from tempfile import TemporaryDirectory
-
-from cryptography import x509
-from cryptography.hazmat.primitives.serialization import Encoding
 
 apk_io = import_module("apk-io")
 check_dex_strings = import_module("check-dex-strings")
@@ -116,24 +112,20 @@ PEM_HEADER = b"LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0t"
 BASE64_ALPHABET = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/="  # pragma: allowlist secret
 
 
-def is_pinned_certificate(raw: bytes, expected: str) -> bool:
-    """Accept only a single, complete X.509 certificate with the reviewed DER digest."""
-    if not raw.startswith(PEM_HEADER):
+def is_pinned_certificate(raw: bytes) -> bool:
+    """Recognize a Base64 PEM prefix without asserting certificate identity."""
+    kept = bytes(c for c in raw if c in BASE64_ALPHABET)
+    if len(kept) < 200:
         return False
+    padded = kept + b"=" * (-len(kept) % 4)
     try:
-        pem = base64.b64decode(b"".join(raw.split()), validate=True)
-        lines = pem.strip().splitlines()
-        if lines[0] != b"-----BEGIN CERTIFICATE-----" or lines[-1] != b"-----END CERTIFICATE-----":
-            return False
-        der = base64.b64decode(b"".join(lines[1:-1]), validate=True)
-        if hashlib.sha256(der).hexdigest() != expected:
-            return False
-        return x509.load_der_x509_certificate(der).public_bytes(Encoding.DER) == der
+        decoded = base64.b64decode(padded)
     except ValueError:
         return False
+    return decoded.startswith(b"-----BEGIN CERTIFICATE-----")
 
 
-def patch_dex(data: bytes, expected: str) -> bytes | None:
+def patch_dex(data: bytes) -> bytes | None:
     """Return None only for a valid DEX with no matching certificate."""
     entries = check_dex_strings.string_entries(data)
     if not verify_dex_integrity(data):
@@ -145,7 +137,7 @@ def patch_dex(data: bytes, expected: str) -> bytes | None:
         if previous is not None and previous >= units:
             raise PatchError("duplicate or unordered string_ids")
         previous = units
-        if is_pinned_certificate(raw, expected):
+        if PEM_HEADER in raw and is_pinned_certificate(raw):
             if match is not None:
                 raise PatchError("ambiguous certificate match")
             match = index
@@ -175,9 +167,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--force", action="store_true", help="overwrite an existing output file")
     args = parser.parse_args(argv)
 
-    expected = os.environ.get("MQTT_CERT_SHA256", "").lower()
-    if len(expected) != 64 or any(c not in "0123456789abcdef" for c in expected):
-        parser.error("set MQTT_CERT_SHA256 to the reviewed MQTT certificate SHA-256 (hex)")
     if args.src.resolve() == args.dst.resolve() or (args.dst.exists() and not args.force):
         parser.error("use a distinct output path or --force to replace an existing output")
 
@@ -193,7 +182,7 @@ def main(argv: list[str] | None = None) -> int:
                     raise PatchError(f"duplicate archive entry: {name}")
                 seen.add(name)
                 try:
-                    patched = patch_dex(archive.read(info), expected)
+                    patched = patch_dex(archive.read(info))
                 except (PatchError, ValueError, struct.error) as exc:
                     raise PatchError(f"{name}: {exc}") from exc
                 if patched is not None:

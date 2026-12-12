@@ -1,8 +1,6 @@
 """Offline regression tests for the APK pipeline. Run with python3 test-apk-validation.py."""
 
 import base64
-import datetime
-import hashlib
 from importlib import import_module
 from pathlib import Path
 import struct
@@ -12,12 +10,7 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
-
 xml = import_module("patch-debuggable")
-cert_config = import_module("mqtt-certificate")
 mqtt = import_module("patch-mqtt-trust")
 dex = import_module("check-dex-strings")
 verify = import_module("verify-apks")
@@ -56,44 +49,7 @@ def make_dex(*strings, trailer=b""):
 
 
 class ValidationTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        key = ec.generate_private_key(ec.SECP256R1())
-        name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "test.invalid")])
-        cert = (
-            x509.CertificateBuilder()
-            .subject_name(name)
-            .issuer_name(name)
-            .public_key(key.public_key())
-            .serial_number(1)
-            .not_valid_before(datetime.datetime(2025, 1, 1, tzinfo=datetime.timezone.utc))
-            .not_valid_after(datetime.datetime(2030, 1, 1, tzinfo=datetime.timezone.utc))
-            .sign(key, hashes.SHA256())
-        )
-        cls.pin = base64.b64encode(cert.public_bytes(serialization.Encoding.PEM))
-        cls.digest = cert.fingerprint(hashes.SHA256()).hex()
-
-    def test_mqtt_trust_inputs(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "mqtt-trust.pem"
-            with self.assertRaises(ValueError):
-                cert_config.resolve(path, "")
-            self.assertEqual(cert_config.resolve(path, self.digest.upper()), self.digest)
-            path.write_bytes(base64.b64decode(self.pin))
-            self.assertEqual(cert_config.resolve(path, ""), self.digest)
-            self.assertEqual(cert_config.resolve(path, self.digest), self.digest)
-            for invalid in ("0" * 64, "malformed"):
-                with self.assertRaises(ValueError):
-                    cert_config.resolve(path, invalid)
-
-    def test_invalid_pem_never_falls_back_to_hash(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "mqtt-trust.pem"
-            pem = base64.b64decode(self.pin)
-            for invalid in (b"", pem + pem, pem + b"extra", pem[:80], b"-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----"):
-                path.write_bytes(invalid)
-                with self.assertRaises(ValueError):
-                    cert_config.resolve(path, self.digest)
+    pin = base64.b64encode(b"-----BEGIN CERTIFICATE-----\n" + b"QUJD" * 80 + b"\n-----END CERTIFICATE-----\n")
 
     def test_manifest(self):
         for utf8 in (True, False):
@@ -115,29 +71,25 @@ class ValidationTests(unittest.TestCase):
 
     def test_match_is_local(self):
         original = make_dex(b"\xc0\x80", self.pin, b"\xed\xa0\x80", trailer=self.pin)
-        self.assertIsNone(mqtt.patch_dex(original, "0" * 64))
-        result = mqtt.patch_dex(original, self.digest)
+        self.assertIsNone(mqtt.patch_dex(make_dex(b"no certificate")))
+        result = mqtt.patch_dex(original)
         self.assertTrue(result.endswith(self.pin))
         self.assertEqual(len(result), len(original))
         self.assertNotEqual(dex.dex_strings(result)[1], self.pin)
         self.assertTrue(dex.verify_dex_integrity(result))
-
-    def test_invalid_certificate(self):
-        invalid = b"-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----\n"
-        self.assertFalse(mqtt.is_pinned_certificate(base64.b64encode(invalid), hashlib.sha256(b"abc").hexdigest()))
 
     def test_order_and_encoding(self):
         for strings in [(b"a", b"a"), (b"aa", b"a")]:
             data = make_dex(*strings)
             self.assertEqual(dex.check(data, "fixture"), 1)
             with self.assertRaises(mqtt.PatchError):
-                mqtt.patch_dex(data, self.digest)
+                mqtt.patch_dex(data)
         for raw in (b"\xf0\x90\x80\x80", b"\xc1\x81", b"\xe0", b"\xc0a"):
             with self.assertRaises(ValueError):
                 dex.mutf8_units(raw)
 
     def test_atomic_multidex(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.dict("os.environ", MQTT_CERT_SHA256=self.digest):
+        with tempfile.TemporaryDirectory() as tmp:
             src, dst = Path(tmp) / "in.apk", Path(tmp) / "out.apk"
             for second in (make_dex(b"a"), make_dex(self.pin), b"bad"):
                 with zipfile.ZipFile(src, "w") as archive:

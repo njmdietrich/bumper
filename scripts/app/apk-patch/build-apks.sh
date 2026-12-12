@@ -33,12 +33,6 @@ fail() {
   exit 1
 }
 
-# Resolve trusted inputs before creating a key or downloading the app.
-if [[ "${SKIP_MQTT_CA}" != 1 ]]; then
-  MQTT_CERT_SHA256="$(python3 "${PATCH_DIR}/mqtt-certificate.py" "${KEYS}/mqtt-trust.pem")"
-  export MQTT_CERT_SHA256
-fi
-
 # ─── SIGNING KEY ─────────────────────────────────────────────────────────────
 # Created once and reused: Android rejects an update signed with a different key,
 # which would clear the logged-in account on every re-patch.

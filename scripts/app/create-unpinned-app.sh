@@ -70,11 +70,6 @@ export KS_PASS="${SIGNING_PASS:?Set SIGNING_PASS to the keystore password}"
 # SKIP_MQTT_CA=1 builds an app that reaches the web API but never a robot.
 SKIP_MQTT_CA="${SKIP_MQTT_CA:-0}"
 
-if [[ "${SKIP_MQTT_CA}" != 1 && -z "${MQTT_CERT_SHA256:-}" && ! -f "${REPO_ROOT}/certs/mqtt-trust.pem" ]]; then
-  echo "Provide certs/mqtt-trust.pem or MQTT_CERT_SHA256" >&2
-  exit 1
-fi
-
 # Mounted into the container; the finished APKs land in data/<app-name>/.
 DATA_DIR="${REPO_ROOT}/data"
 KEYS_DIR="${REPO_ROOT}/certs"
@@ -97,7 +92,7 @@ echo "💡 Building the APKs in a container..."
 docker run --rm \
   --user "$(id -u):$(id -g)" \
   -e HOME=/tmp \
-  -e APK_SHA256 -e MQTT_CERT_SHA256 \
+  -e APK_SHA256 \
   -v "${DATA_DIR}:/out" \
   -v "${KEYS_DIR}:/keys" \
   -e APK_URL="${APK_URL}" \

@@ -28,11 +28,7 @@ mutf8_units = check_dex_strings.mutf8_units
 BASE64_ALPHABET = patch_mqtt_trust.BASE64_ALPHABET
 PatchError = patch_mqtt_trust.PatchError
 build_replacement = patch_mqtt_trust.build_replacement
-
-
-def is_pinned_certificate(raw: bytes) -> bool:
-    return patch_mqtt_trust.is_pinned_certificate(raw, "0" * 64)
-
+is_pinned_certificate = patch_mqtt_trust.is_pinned_certificate
 
 # A stand-in for the real neighbourhood in classes8.dex: the string above the
 # pinned certificate is a 136-character *prefix* of it, and the one below is
@@ -96,7 +92,7 @@ def test_is_pinned_certificate() -> None:
     """Only full-length Base64 PEM blobs count as pins."""
     pem = b"-----BEGIN CERTIFICATE-----\n" + b"QUJD" * 80 + b"\n-----END CERTIFICATE-----\n"
     encoded = base64.b64encode(pem)
-    check("detector: invalid DER", not is_pinned_certificate(encoded))
+    check("detector: PEM prefix", is_pinned_certificate(encoded))
     check("detector: truncated copy", not is_pinned_certificate(encoded[:136]), "accepted a prefix")
     check("detector: random text", not is_pinned_certificate(b"hello world" * 40), "false positive")
 

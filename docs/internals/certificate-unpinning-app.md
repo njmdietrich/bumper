@@ -67,16 +67,9 @@ if required values are missing.
   and app output directory to your account first. Restrict the key to mode
   `0600`. If the key was exposed, replace it and reinstall the app.
 
-For MQTT, place one independently reviewed public X.509 certificate in
-`certs/mqtt-trust.pem`. Confirm that this is the embedded MQTT certificate for
-the selected release. Do not include a private key or a certificate bundle.
-The build reports the subject, issuer, CA flag and DER SHA-256 fingerprint.
-These fields help review the certificate but cannot establish its use for MQTT.
-
-Alternatively, export `MQTT_CERT_SHA256` as 64 hexadecimal digits without colons.
-If you provide both, the fingerprints must agree. The build stops on missing
-inputs, invalid certificates or anything other than one matching DEX literal.
-The web-only build (`SKIP_MQTT_CA=1`) skips this check.
+MQTT detection uses the original Base64 PEM prefix heuristic. It requires no
+certificate file or fingerprint. The build rejects multiple candidates, but a
+single unrelated certificate can still match.
 
 The container runs as your user. It checks the download before unpacking and
 runs Android's `apksigner verify` on each signed split before copying it out.
