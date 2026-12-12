@@ -19,7 +19,7 @@ RUN ln -sf "$(ldconfig -p | awk '/libc\+\+\.so\.1 /{print $NF; exit}')" /usr/loc
  && ldconfig
 
 RUN mkdir -p /opt/build-tools \
- && curl -sSL -o /tmp/bt.zip https://dl.google.com/android/repository/build-tools_r34-linux.zip \
+ && curl -fsSL -o /tmp/bt.zip https://dl.google.com/android/repository/build-tools_r35_linux.zip \
  && unzip -qo /tmp/bt.zip -d /tmp/bt \
  && cp /tmp/bt/*/zipalign /tmp/bt/*/lib/apksigner.jar /opt/build-tools/ \
  && cp -r /tmp/bt/*/lib /opt/build-tools/lib \

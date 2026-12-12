@@ -118,7 +118,7 @@ echo "💡 Aligning and signing..."
 for apk in "${WORK}"/*.apk; do
   name="$(basename "${apk}")"
   # zipalign needs a distinct output file; drop it after signing.
-  zipalign -f -p 4 "${apk}" "${WORK}/${name}.aligned"
+  zipalign -f -P 16 4 "${apk}" "${WORK}/${name}.aligned"
   # v1 and v2 are requested explicitly so older app versions in the APK_URL list
   # work too; apksigner settles on v3 for a minSdk 32 build regardless.
   java --enable-native-access=ALL-UNNAMED -jar /opt/build-tools/apksigner.jar sign \
@@ -127,12 +127,14 @@ for apk in "${WORK}"/*.apk; do
     --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
     --out "${OUT_DIR}/${name}" "${WORK}/${name}.aligned"
   rm -f "${WORK}/${name}.aligned"
+  zipalign -c -P 16 4 "${OUT_DIR}/${name}"
   echo "   signed ${name}"
 done
 
 # ─── VERIFY ──────────────────────────────────────────────────────────────────
 echo "💡 Verifying..."
 python3 "${PATCH_DIR}/verify-apks.py" "${OUT_DIR}"
+python3 "${PATCH_DIR}/check-page-size.py" "${OUT_DIR}"/*.apk
 
 # ─── RESULT ──────────────────────────────────────────────────────────────────
 DEST="${OUT}/${APK_BASENAME}"

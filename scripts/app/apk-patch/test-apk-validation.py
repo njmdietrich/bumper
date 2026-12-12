@@ -1,6 +1,7 @@
 """Offline regression tests for the APK pipeline. Run with python3 test-apk-validation.py."""
 
 import base64
+import io
 from importlib import import_module
 from pathlib import Path
 import struct
@@ -14,6 +15,7 @@ xml = import_module("patch-debuggable")
 mqtt = import_module("patch-mqtt-trust")
 dex = import_module("check-dex-strings")
 verify = import_module("verify-apks")
+pages = import_module("check-page-size")
 
 
 def manifest(utf8, value):
@@ -50,6 +52,25 @@ def make_dex(*strings, trailer=b""):
 
 class ValidationTests(unittest.TestCase):
     pin = base64.b64encode(b"-----BEGIN CERTIFICATE-----\n" + b"QUJD" * 80 + b"\n-----END CERTIFICATE-----\n")
+
+    def test_elf_alignment(self):
+        header = pages.HEADER.pack(
+            b"\x7fELF\x02\x01", 3, 183, 1, 0, 64, 0, 0, 64, 56, 2, 0, 0, 0
+        )
+        for boundary, load_end, alignment, issue in (
+            (0x4000, 0x5000, 16384, None),
+            (0x3000, 0x3000, 16384, None),
+            (0x3000, 0x4000, 16384, "RELRO"),
+            (0x4000, 0x5000, 4096, "LOAD"),
+        ):
+            with self.subTest(boundary=boundary, load_end=load_end, alignment=alignment):
+                load = pages.PROGRAM.pack(1, 6, 0, 0, 0, 0, load_end, alignment)
+                relro = pages.PROGRAM.pack(0x6474E552, 4, 0, 0, 0, 0, boundary, 1)
+                data = header + load + relro
+                issues = pages.problems(io.BytesIO(data), len(data))
+                self.assertEqual([msg.split()[0] for msg in issues], [issue] if issue else [])
+        with self.assertRaises(ValueError):
+            pages.problems(io.BytesIO(header), len(header))
 
     def test_manifest(self):
         for utf8 in (True, False):

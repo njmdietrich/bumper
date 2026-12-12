@@ -39,7 +39,7 @@ def main() -> int:
         where = f"lib/{', lib/'.join(found)}" if found else "no native code"
         print(f"   ✓ {apk.name} ({apk.stat().st_size // 1024} KiB) - {where}")
 
-    print(f"   ✓ {len(apks)} file(s) signed and ready")
+    print(f"   ✓ {len(apks)} file(s) signed and verified")
     if abis:
         print(f"   ⚠️  Native code is only in the ABI split ({', '.join(sorted(abis))}).")
         print("      The account screens are React Native and its SoLoader looks up")

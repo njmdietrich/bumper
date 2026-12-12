@@ -155,6 +155,26 @@ regenerates its certificates.
 
 #### Troubleshooting
 
+**“This app isn't 16 KB-compatible. RELRO alignment check failed.”**
+The build aligns uncompressed native libraries to 16 KB in the APK and checks
+the signed packages. The native libraries also have their own internal ELF
+layout. Repackaging cannot correct a misaligned RELRO boundary inside a library.
+
+Check the device page size and inspect all installed splits from the build
+directory, including the ABI split. Replace `<app-name>` with your directory.
+
+```sh
+adb shell getconf PAGE_SIZE
+python3 scripts/app/apk-patch/check-page-size.py data/<app-name>/*.apk
+```
+
+The check reports the affected library names and does not change the APKs.
+On a 16384-byte device, try **App info → Advanced → Run app with page size
+compat mode** if available. A compatible build of the affected native library
+may require a newer app release. On a 4096-byte device, check the crash log
+with `adb logcat -b crash -d` after launching. The warning alone does not
+identify the cause of a crash. See [Android's page size guidance](https://developer.android.com/guide/practices/page-sizes).
+
 **"Trust anchor for certification path not found" in logcat, robot never
 reacts.** The MQTT pin is still in place - the app was built with
 `SKIP_MQTT_CA=1`, or with an older version of the script. Rebuild and reinstall.
