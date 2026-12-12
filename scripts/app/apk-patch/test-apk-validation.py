@@ -17,6 +17,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
 xml = import_module("patch-debuggable")
+cert_config = import_module("mqtt-certificate")
 mqtt = import_module("patch-mqtt-trust")
 dex = import_module("check-dex-strings")
 verify = import_module("verify-apks")
@@ -71,6 +72,28 @@ class ValidationTests(unittest.TestCase):
         )
         cls.pin = base64.b64encode(cert.public_bytes(serialization.Encoding.PEM))
         cls.digest = cert.fingerprint(hashes.SHA256()).hex()
+
+    def test_mqtt_trust_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "mqtt-trust.pem"
+            with self.assertRaises(ValueError):
+                cert_config.resolve(path, "")
+            self.assertEqual(cert_config.resolve(path, self.digest.upper()), self.digest)
+            path.write_bytes(base64.b64decode(self.pin))
+            self.assertEqual(cert_config.resolve(path, ""), self.digest)
+            self.assertEqual(cert_config.resolve(path, self.digest), self.digest)
+            for invalid in ("0" * 64, "malformed"):
+                with self.assertRaises(ValueError):
+                    cert_config.resolve(path, invalid)
+
+    def test_invalid_pem_never_falls_back_to_hash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "mqtt-trust.pem"
+            pem = base64.b64decode(self.pin)
+            for invalid in (b"", pem + pem, pem + b"extra", pem[:80], b"-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----"):
+                path.write_bytes(invalid)
+                with self.assertRaises(ValueError):
+                    cert_config.resolve(path, self.digest)
 
     def test_manifest(self):
         for utf8 in (True, False):

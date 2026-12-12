@@ -61,16 +61,22 @@ if required values are missing.
 - **APK_SHA256** is the 64-digit hexadecimal SHA-256 of the entire APK or XAPK
   download. Obtain it from an independently trusted release or a verified copy.
   A checksum calculated from the same unverified download cannot establish its origin.
-- **MQTT_CERT_SHA256** is the SHA-256 of the DER certificate independently
-  confirmed to be used for MQTT in that release, in hexadecimal without colons.
-  There must be exactly one matching DEX literal. The script cannot infer
-  certificate usage from X.509 fields. Only the web-only build
-  (`SKIP_MQTT_CA=1`) omits this check.
 - **SIGNING_PASS** is the password for the local signing key. Use a unique
   password for new keys. For an existing key, supply its current password.
   If a previous build created root-owned files, restore ownership of the key
   and app output directory to your account first. Restrict the key to mode
   `0600`. If the key was exposed, replace it and reinstall the app.
+
+For MQTT, place one independently reviewed public X.509 certificate in
+`certs/mqtt-trust.pem`. Confirm that this is the embedded MQTT certificate for
+the selected release. Do not include a private key or a certificate bundle.
+The build reports the subject, issuer, CA flag and DER SHA-256 fingerprint.
+These fields help review the certificate but cannot establish its use for MQTT.
+
+Alternatively, export `MQTT_CERT_SHA256` as 64 hexadecimal digits without colons.
+If you provide both, the fingerprints must agree. The build stops on missing
+inputs, invalid certificates or anything other than one matching DEX literal.
+The web-only build (`SKIP_MQTT_CA=1`) skips this check.
 
 The container runs as your user. It checks the download before unpacking and
 runs Android's `apksigner verify` on each signed split before copying it out.

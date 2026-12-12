@@ -70,8 +70,9 @@ export KS_PASS="${SIGNING_PASS:?Set SIGNING_PASS to the keystore password}"
 # SKIP_MQTT_CA=1 builds an app that reaches the web API but never a robot.
 SKIP_MQTT_CA="${SKIP_MQTT_CA:-0}"
 
-if [[ "${SKIP_MQTT_CA}" != 1 ]]; then
-  : "${MQTT_CERT_SHA256:?Set MQTT_CERT_SHA256 to the reviewed MQTT certificate digest}"
+if [[ "${SKIP_MQTT_CA}" != 1 && -z "${MQTT_CERT_SHA256:-}" && ! -f "${REPO_ROOT}/certs/mqtt-trust.pem" ]]; then
+  echo "Provide certs/mqtt-trust.pem or MQTT_CERT_SHA256" >&2
+  exit 1
 fi
 
 # Mounted into the container; the finished APKs land in data/<app-name>/.
