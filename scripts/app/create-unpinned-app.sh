@@ -64,10 +64,15 @@ APK_URL='https://d.apkpure.net/b/XAPK/com.eco.global.app?versionCode=141&nc=arm6
 # Signing key, kept in the repo's certs/ and reused across runs.
 SIGNING_KEY="${REPO_ROOT}/certs/bumper-apk.jks"
 SIGNING_ALIAS='bumper'
-SIGNING_PASS="${SIGNING_PASS:-bumper}"
+export KS_PASS="${SIGNING_PASS:?Set SIGNING_PASS to the keystore password}"
+: "${APK_SHA256:?Set APK_SHA256 to the trusted APK or XAPK download digest}"
 
 # SKIP_MQTT_CA=1 builds an app that reaches the web API but never a robot.
 SKIP_MQTT_CA="${SKIP_MQTT_CA:-0}"
+
+if [[ "${SKIP_MQTT_CA}" != 1 ]]; then
+  : "${MQTT_CERT_SHA256:?Set MQTT_CERT_SHA256 to the reviewed MQTT certificate digest}"
+fi
 
 # Mounted into the container; the finished APKs land in data/<app-name>/.
 DATA_DIR="${REPO_ROOT}/data"
@@ -89,6 +94,9 @@ docker build -q -t "${TOOL_IMAGE}" "${PATCH_DIR}"
 # ─── RUN ─────────────────────────────────────────────────────────────────────
 echo "💡 Building the APKs in a container..."
 docker run --rm \
+  --user "$(id -u):$(id -g)" \
+  -e HOME=/tmp \
+  -e APK_SHA256 -e MQTT_CERT_SHA256 \
   -v "${DATA_DIR}:/out" \
   -v "${KEYS_DIR}:/keys" \
   -e APK_URL="${APK_URL}" \
@@ -96,10 +104,6 @@ docker run --rm \
   -e SKIP_MQTT_CA="${SKIP_MQTT_CA}" \
   -e KS_FILE="/keys/$(basename "${SIGNING_KEY}")" \
   -e KS_ALIAS="${SIGNING_ALIAS}" \
-  -e KS_PASS="${SIGNING_PASS}" \
+  -e KS_PASS \
   -e OUT_HOST="${DATA_DIR}" \
   "${TOOL_IMAGE}"
-
-# The APKs and the keystore are written by root inside the container.
-chmod -R o+rw "${DATA_DIR}" 2>/dev/null || true
-chmod o+rw "${SIGNING_KEY}" 2>/dev/null || true

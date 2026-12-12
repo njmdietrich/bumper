@@ -36,6 +36,8 @@ def read_uleb128(data: bytes, pos: int) -> tuple[int, int]:
     result = 0
     shift = 0
     while True:
+        if pos >= len(data) or shift > 28 or (shift == 28 and data[pos] > 15):
+            raise ValueError("invalid string length")
         byte = data[pos]
         pos += 1
         result |= (byte & 0x7F) << shift
@@ -51,38 +53,37 @@ def mutf8_units(raw: bytes) -> tuple[int, ...]:
     `C0 80`, which sorts after `01` (U+0001) as bytes. Characters above the BMP
     are CESU-8 surrogate pairs, compared as two separate UTF-16 units.
     """
-    units: list[int] = []
-    index = 0
-    size = len(raw)
-    while index < size:
-        byte = raw[index]
-        if byte < 0x80:  # 0xxxxxxx
-            units.append(byte)
-            index += 1
-        elif byte & 0xE0 == 0xC0:  # 110xxxxx
-            units.append(((byte & 0x1F) << 6) | (raw[index + 1] & 0x3F))
-            index += 2
-        elif byte & 0xF0 == 0xE0:  # 1110xxxx, includes CESU-8 surrogates
-            units.append(
-                ((byte & 0x0F) << 12) | ((raw[index + 1] & 0x3F) << 6) | (raw[index + 2] & 0x3F),
-            )
-            index += 3
-        else:  # 4-byte sequences are not valid MUTF-8
-            units.append(byte)
-            index += 1
-    return tuple(units)
+    # Decode CESU-8 surrogates individually. Only NUL permits an overlong form.
+    if any(byte >= 0xF0 for byte in raw):
+        raise ValueError("invalid four-byte MUTF-8 sequence")
+    return tuple(map(ord, raw.replace(b"\xc0\x80", b"\x00").decode("utf-8", "surrogatepass")))
 
 
-def dex_strings(dex: bytes) -> list[bytes]:
-    """Return the raw MUTF-8 bytes of every string, in string_ids order."""
+def string_entries(dex: bytes) -> list[tuple[int, bytes]]:
+    """Return payload offsets and raw strings, excluding lengths and terminators."""
+    if len(dex) < 112 or not dex.startswith(b"dex\n"):
+        raise ValueError("invalid DEX header")
     count, table = struct.unpack_from("<II", dex, 56)
+    data_size, start = struct.unpack_from("<II", dex, 104)
+    if count and (table < 112 or table + count * 4 > start or start + data_size > len(dex)):
+        raise ValueError("invalid string table bounds")
     out = []
     for index in range(count):
         (offset,) = struct.unpack_from("<I", dex, table + 4 * index)
-        _, pos = read_uleb128(dex, offset)
-        end = dex.index(b"\x00", pos)
-        out.append(dex[pos:end])
+        if not start <= offset < start + data_size:
+            raise ValueError("invalid string offset")
+        length, pos = read_uleb128(dex, offset)
+        end = dex.index(b"\x00", pos, start + data_size)
+        raw = dex[pos:end]
+        if len(mutf8_units(raw)) != length:
+            raise ValueError("incorrect UTF-16 string length")
+        out.append((pos, raw))
     return out
+
+
+def dex_strings(dex: bytes) -> list[bytes]:
+    """Return the raw bytes in string_ids order."""
+    return [raw for _, raw in string_entries(dex)]
 
 
 def show(raw: bytes) -> str:
@@ -97,11 +98,10 @@ def check(dex: bytes, label: str) -> int:
     violations = 0
     for index in range(1, len(keys)):
         previous, current = keys[index - 1], keys[index]
-        if previous > current:
+        if previous >= current:
             violations += 1
             if violations <= MAX_REPORT:
-                at = next((i for i, (a, b) in enumerate(zip(previous, current)) if a != b), min(len(previous), len(current)))
-                print(f"  {label}[{index - 1}] > {label}[{index}] at unit {at} (U+{current[at]:04X})")
+                print(f"  {label}[{index - 1}] >= {label}[{index}]")
                 print(f"    {index - 1}: len={len(previous)} {show(raw_strings[index - 1])}")
                 print(f"    {index:>4}: len={len(current)} {show(raw_strings[index])}")
     return violations

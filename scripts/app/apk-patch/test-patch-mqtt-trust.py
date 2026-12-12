@@ -28,7 +28,11 @@ mutf8_units = check_dex_strings.mutf8_units
 BASE64_ALPHABET = patch_mqtt_trust.BASE64_ALPHABET
 PatchError = patch_mqtt_trust.PatchError
 build_replacement = patch_mqtt_trust.build_replacement
-is_pinned_certificate = patch_mqtt_trust.is_pinned_certificate
+
+
+def is_pinned_certificate(raw: bytes) -> bool:
+    return patch_mqtt_trust.is_pinned_certificate(raw, "0" * 64)
+
 
 # A stand-in for the real neighbourhood in classes8.dex: the string above the
 # pinned certificate is a 136-character *prefix* of it, and the one below is
@@ -62,16 +66,16 @@ def test_mutf8_order() -> None:
 def test_replacement_stays_sorted() -> None:
     """The replacement must fit between its neighbours and keep the length."""
     pin = PIN
-    candidate = build_replacement(pin, PREVIOUS, FOLLOWING)
+    candidate = build_replacement(pin, PREVIOUS.encode(), FOLLOWING.encode())
     check("replacement: same length", len(candidate) == len(pin), f"{len(candidate)} vs {len(pin)}")
     check(
-        "replacement: >= predecessor",
-        mutf8_units(candidate.encode()) >= mutf8_units(PREVIOUS.encode()),
+        "replacement: > predecessor",
+        mutf8_units(candidate.encode()) > mutf8_units(PREVIOUS.encode()),
         candidate[:60],
     )
     check(
-        "replacement: <= successor",
-        mutf8_units(candidate.encode()) <= mutf8_units(FOLLOWING.encode()),
+        "replacement: < successor",
+        mutf8_units(candidate.encode()) < mutf8_units(FOLLOWING.encode()),
         candidate[:60],
     )
     check("replacement: pin is gone", pin not in candidate, "still contains the original")
@@ -81,7 +85,7 @@ def test_replacement_stays_sorted() -> None:
 def test_replacement_decodes_to_nonsense() -> None:
     """What android.util.Base64.decode keeps must not be a certificate."""
     pin = PIN
-    candidate = build_replacement(pin, PREVIOUS, FOLLOWING)
+    candidate = build_replacement(pin, PREVIOUS.encode(), FOLLOWING.encode())
     kept = bytes(c for c in candidate.encode() if c in BASE64_ALPHABET)
     raw = base64.b64decode(kept + b"=" * (-len(kept) % 4))
     check("decoded: far too short to be a certificate", len(raw) < 200, f"{len(raw)} bytes")
@@ -92,7 +96,7 @@ def test_is_pinned_certificate() -> None:
     """Only full-length Base64 PEM blobs count as pins."""
     pem = b"-----BEGIN CERTIFICATE-----\n" + b"QUJD" * 80 + b"\n-----END CERTIFICATE-----\n"
     encoded = base64.b64encode(pem)
-    check("detector: real PEM", is_pinned_certificate(encoded), "missed a certificate")
+    check("detector: invalid DER", not is_pinned_certificate(encoded))
     check("detector: truncated copy", not is_pinned_certificate(encoded[:136]), "accepted a prefix")
     check("detector: random text", not is_pinned_certificate(b"hello world" * 40), "false positive")
 
@@ -101,7 +105,7 @@ def test_unfixable_neighbours() -> None:
     """With neighbours that share no prefix the tool must refuse, not guess."""
     pin = PIN
     try:
-        build_replacement(pin, "ZZZZsomething-else", FOLLOWING)
+        build_replacement(pin, b"ZZZZsomething-else", FOLLOWING.encode())
     except PatchError:
         check("refuses when no prefix fits", True)
     else:

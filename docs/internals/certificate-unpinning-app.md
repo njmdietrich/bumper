@@ -55,6 +55,26 @@ robot, because those commands are relayed over MQTT.
 [`scripts/app/create-unpinned-app.sh`](https://github.com/MVladislav/bumper/blob/main/scripts/app/create-unpinned-app.sh)
 writes the installable APKs to `data/<app-name>/`.
 
+Before running the build, export these environment variables. The build stops
+if required values are missing.
+
+- **APK_SHA256** is the 64-digit hexadecimal SHA-256 of the entire APK or XAPK
+  download. Obtain it from an independently trusted release or a verified copy.
+  A checksum calculated from the same unverified download cannot establish its origin.
+- **MQTT_CERT_SHA256** is the SHA-256 of the DER certificate independently
+  confirmed to be used for MQTT in that release, in hexadecimal without colons.
+  There must be exactly one matching DEX literal. The script cannot infer
+  certificate usage from X.509 fields. Only the web-only build
+  (`SKIP_MQTT_CA=1`) omits this check.
+- **SIGNING_PASS** is the password for the local signing key. Use a unique
+  password for new keys. For an existing key, supply its current password.
+  If a previous build created root-owned files, restore ownership of the key
+  and app output directory to your account first. Restrict the key to mode
+  `0600`. If the key was exposed, replace it and reinstall the app.
+
+The container runs as your user. It checks the download before unpacking and
+runs Android's `apksigner verify` on each signed split before copying it out.
+
 ```sh
 scripts/app/create-unpinned-app.sh
 ```
@@ -149,6 +169,8 @@ at the end of the build.
 ```sh
 docker run --rm --entrypoint python3 -v "$PWD/scripts/app/apk-patch:/p:ro" \
   bumper-apk-tool /p/test-patch-mqtt-trust.py
+docker run --rm --entrypoint python3 -v "$PWD/scripts/app/apk-patch:/p:ro" \
+  bumper-apk-tool /p/test-apk-validation.py
 ```
 
 ---

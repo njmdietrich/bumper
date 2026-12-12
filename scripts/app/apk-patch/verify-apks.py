@@ -5,17 +5,20 @@ Run by build-apks.sh against the directory the signed splits were written to.
 """
 
 import pathlib
+import subprocess
 import sys
 import zipfile
 
-SIGNATURE_SUFFIXES = (".RSA", ".DSA")
 
-
-def signed(names: list[str]) -> bool:
-    """Return True when the archive carries a v1 signature."""
-    if "META-INF/ANDROIDD.SF" in names:
-        return True
-    return any(n.startswith("META-INF/") and n.endswith(SIGNATURE_SUFFIXES) for n in names)
+def verify_signature(apk: pathlib.Path) -> None:
+    """Use the same Android build-tools JAR as the signing step."""
+    try:
+        subprocess.run(
+            ["java", "-jar", "/opt/build-tools/apksigner.jar", "verify", "--verbose", str(apk.resolve())],
+            check=True,
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise SystemExit(f"{apk.name}: signature verification failed: {exc}") from exc
 
 
 def main() -> int:
@@ -28,12 +31,10 @@ def main() -> int:
 
     abis: set[str] = set()
     for apk in apks:
+        verify_signature(apk)
         with zipfile.ZipFile(apk) as archive:
             names = archive.namelist()
             found = sorted({n.split("/")[1] for n in names if n.startswith("lib/")})
-        if not signed(names):
-            msg = f"{apk.name}: unsigned"
-            raise SystemExit(f"❌ {msg}")
         abis.update(found)
         where = f"lib/{', lib/'.join(found)}" if found else "no native code"
         print(f"   ✓ {apk.name} ({apk.stat().st_size // 1024} KiB) - {where}")

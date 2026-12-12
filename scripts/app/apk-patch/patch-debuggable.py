@@ -61,6 +61,8 @@ class ChunkHeader:
     @classmethod
     def read(cls, blob: bytes, offset: int, header_only: bool = False) -> "tuple[ChunkHeader, int]":
         type_, header_size, size = struct.unpack_from("<HHI", blob, offset)
+        if header_size < 8 or size < header_size or offset + size > len(blob):
+            raise PatchError("invalid XML chunk size")
         end = offset + (header_size if header_only else size)
         return cls(type_, header_size, size, blob[offset:end], header_only), end
 
@@ -111,15 +113,15 @@ class StringPool:
         return blob[pos : pos + n * 2].decode("utf-16-le", "replace")
 
     def append(self, value: str) -> int:
-        blob = bytearray(self.header.data)
+        units = len(value.encode("utf-16-le")) // 2
         if self.utf8:
             encoded = value.encode("utf-8")
-            if len(value) >= 0x80 or len(encoded) >= 0x80:
+            if units >= 0x80 or len(encoded) >= 0x80:
                 raise PatchError("multi-byte string pool entries are not supported")
-            entry = struct.pack("<BBB", len(value), len(encoded), 0) + encoded
+            entry = struct.pack("<BB", units, len(encoded)) + encoded + bytes(1)
         else:
             encoded = value.encode("utf-16-le")
-            entry = struct.pack("<H", len(value)) + encoded + b"\x00\x00"
+            entry = struct.pack("<H", units) + encoded + b"\x00\x00"
 
         # A new offset entry is inserted after the existing ones, shifting the
         # string data by 4 bytes; `stringsStart` moves to match. The string bytes
@@ -135,6 +137,7 @@ class StringPool:
         out.extend(b"\x00" * ((4 - len(out) % 4) % 4))
 
         struct.pack_into("<I", out, end, offset)
+        self.offsets.append(offset)
         self.string_count += 1
         struct.pack_into("<I", out, 8, self.string_count)
         self.strings_offset += 4
@@ -251,22 +254,32 @@ def patch_manifest(blob: bytes) -> bytes:
 
     pool: StringPool | None = None
     resource_map: ResourceMap | None = None
-    name_index: int | None = None
     patched = False
 
     for chunk in chunks:
         if chunk.type == CHUNK_STRING_POOL and pool is None:
             pool = StringPool(chunk)
-            name_index = pool.append(DEBUGGABLE)
         elif chunk.type == CHUNK_RESOURCE_MAP and resource_map is None:
             resource_map = ResourceMap(chunk)
-            resource_map.add_debuggable(name_index)
         elif chunk.type == CHUNK_START_ELEMENT and resource_map is not None and pool is not None:
             name = pool.get(struct.unpack_from("<I", chunk.data, 20)[0])
             if name == "application" and not patched:
-                if _already_debuggable(chunk, name_index):
-                    return blob
-                _splice_attribute(chunk, name_index, resource_map)
+                offsets = _debuggable_offsets(chunk, resource_map)
+                if offsets:
+                    offset = offsets[0]
+                    if struct.unpack_from("<Bi", chunk.data, offset + 15) == (ATTR_TYPE_BOOL, -1):
+                        return blob
+                    data = bytearray(chunk.data)
+                    struct.pack_into("<iHBBi", data, offset + 8, -1, 8, 0, ATTR_TYPE_BOOL, -1)
+                    chunk.data = bytes(data)
+                else:
+                    name_index = next(
+                        (i for i in range(pool.string_count) if resource_map.get(i) == ATTR_DEBUGGABLE), None
+                    )
+                    if name_index is None:
+                        name_index = pool.append(DEBUGGABLE)
+                        resource_map.add_debuggable(name_index)
+                    _splice_attribute(chunk, name_index, resource_map)
                 patched = True
 
     if not patched:
@@ -279,14 +292,16 @@ def patch_manifest(blob: bytes) -> bytes:
     return bytes(root_data) + children
 
 
-def _already_debuggable(chunk: ChunkHeader, name_index: int) -> bool:
-    attr_count = struct.unpack_from("<H", chunk.data, 28)[0]
-    for pos in range(attr_count):
-        off = 36 + ATTR_SIZE * pos
-        _, name, _, _, _, _, _ = struct.unpack_from(ATTR_FORMAT, chunk.data, off)
-        if name == name_index:
-            return True
-    return False
+def _debuggable_offsets(chunk: ChunkHeader, resource_map: ResourceMap) -> list[int]:
+    """Resolve the framework attribute independently of string pool indices."""
+    count = struct.unpack_from("<H", chunk.data, 28)[0]
+    matches = [
+        off for off in range(36, 36 + ATTR_SIZE * count, ATTR_SIZE)
+        if resource_map.get(struct.unpack_from("<I", chunk.data, off + 4)[0]) == ATTR_DEBUGGABLE
+    ]
+    if len(matches) > 1:
+        raise PatchError("duplicate android:debuggable attributes")
+    return matches
 
 
 def repack(src: Path, dst: Path, manifest: bytes) -> None:

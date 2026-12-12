@@ -14,12 +14,14 @@
 set -Eeuo pipefail
 
 PATCH_DIR=/opt/apk-patch
-WORK=/work
+umask 077
+WORK="$(mktemp -d)"
 OUT=/out
 KEYS=/keys
 
 APK_URL="${APK_URL:?APK_URL is required}"
 CURL_USER_AGENT="${CURL_USER_AGENT:?CURL_USER_AGENT is required}"
+[[ "${APK_SHA256:-}" =~ ^[[:xdigit:]]{64}$ ]] || { echo "Invalid APK_SHA256" >&2; exit 1; }
 KS_ALIAS="${KS_ALIAS:?KS_ALIAS is required}"
 KS_PASS="${KS_PASS:?KS_PASS is required}"
 OUT_HOST="${OUT_HOST:?OUT_HOST is required}"
@@ -34,13 +36,15 @@ fail() {
 # ─── SIGNING KEY ─────────────────────────────────────────────────────────────
 # Created once and reused: Android rejects an update signed with a different key,
 # which would clear the logged-in account on every re-patch.
+[[ ! -L "${KS_FILE}" ]] || fail "refusing a symlinked keystore"
 if [[ -f "${KS_FILE}" ]]; then
+  chmod 600 "${KS_FILE}" || fail "check keystore ownership"
   echo "💡 Reusing signing key: ${KS_FILE}"
 else
   echo "💡 Creating signing key (reused on future runs)..."
   keytool -genkeypair \
     -keystore "${KS_FILE}" \
-    -storepass "${KS_PASS}" -keypass "${KS_PASS}" \
+    -storepass:env KS_PASS -keypass:env KS_PASS \
     -alias "${KS_ALIAS}" -keyalg RSA -keysize 4096 -validity 10000 \
     -dname 'CN=Bumper, O=ecovacs, C=US' >/dev/null
   [[ -f "${KS_FILE}" ]] || fail "failed to create the signing key"
@@ -53,11 +57,16 @@ APK_NAME="$(curl -H "User-Agent: ${CURL_USER_AGENT}" -sI -L "${APK_URL}" \
 [[ -n "${APK_NAME}" ]] || fail "could not determine the filename from ${APK_URL}"
 APK_BASENAME="${APK_NAME%.*}"
 APK_EXTENSION="${APK_NAME##*.}"
+[[ "${APK_NAME}" != */* && "${APK_BASENAME}" != .* && -n "${APK_BASENAME}" ]] || fail "unsafe filename"
+[[ "${APK_EXTENSION}" == apk || "${APK_EXTENSION}" == xapk ]] || fail "unexpected file type"
 echo "   - ${APK_NAME}"
 
 mkdir -p "${WORK}"
 echo "💡 Downloading..."
-curl -H "User-Agent: ${CURL_USER_AGENT}" -sSL "${APK_URL}" -o "${WORK}/${APK_NAME}"
+curl -H "User-Agent: ${CURL_USER_AGENT}" -fsSL "${APK_URL}" -o "${WORK}/${APK_NAME}"
+
+actual="$(sha256sum < "${WORK}/${APK_NAME}")"
+[[ "${actual%% *}" == "${APK_SHA256,,}" ]] || fail "download SHA-256 mismatch"
 
 # ─── EXTRACT SPLITS ──────────────────────────────────────────────────────────
 # Extract into WORK and delete the archive, so peak usage does not hold the
@@ -66,7 +75,7 @@ if [[ "${APK_EXTENSION}" == "xapk" ]]; then
   echo "💡 Extracting XAPK splits..."
   unzip -qo "${WORK}/${APK_NAME}" -d "${WORK}"
   rm -f "${WORK}/${APK_NAME}"
-else
+elif [[ "${APK_NAME}" != base.apk ]]; then
   mv "${WORK}/${APK_NAME}" "${WORK}/base.apk"
 fi
 shopt -s nullglob
@@ -94,9 +103,8 @@ else
 fi
 
 # ─── ALIGN + SIGN ────────────────────────────────────────────────────────────
-OUT_DIR="${OUT}/${APK_BASENAME}"
+OUT_DIR="${WORK}/signed"
 mkdir -p "${OUT_DIR}"
-rm -f "${OUT_DIR}"/*.apk
 
 echo "💡 Aligning and signing..."
 for apk in "${WORK}"/*.apk; do
@@ -107,7 +115,7 @@ for apk in "${WORK}"/*.apk; do
   # work too; apksigner settles on v3 for a minSdk 32 build regardless.
   java --enable-native-access=ALL-UNNAMED -jar /opt/build-tools/apksigner.jar sign \
     --ks "${KS_FILE}" --ks-key-alias "${KS_ALIAS}" \
-    --ks-pass "pass:${KS_PASS}" --key-pass "pass:${KS_PASS}" \
+    --ks-pass env:KS_PASS --key-pass env:KS_PASS \
     --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
     --out "${OUT_DIR}/${name}" "${WORK}/${name}.aligned"
   rm -f "${WORK}/${name}.aligned"
@@ -119,6 +127,11 @@ echo "💡 Verifying..."
 python3 "${PATCH_DIR}/verify-apks.py" "${OUT_DIR}"
 
 # ─── RESULT ──────────────────────────────────────────────────────────────────
+DEST="${OUT}/${APK_BASENAME}"
+[[ ! -L "${DEST}" ]] || fail "refusing a symlinked output directory"
+mkdir -p "${DEST}"
+rm -f "${DEST}"/*.apk
+cp "${OUT_DIR}"/*.apk "${DEST}/"
 HOST_OUT_DIR="${OUT_HOST}/${APK_BASENAME}"
 echo
 echo "✅ Done. Installable APKs are in: ${HOST_OUT_DIR}"

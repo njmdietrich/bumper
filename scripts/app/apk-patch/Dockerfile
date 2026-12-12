@@ -10,7 +10,7 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 # hadolint ignore=DL3008
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      curl unzip zip libc++1 python3 \
+      curl unzip zip libc++1 python3 python3-cryptography \
  && rm -rf /var/lib/apt/lists/*
 
 # zipalign links against the unversioned SONAME libc++.so; Ubuntu ships only

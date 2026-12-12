@@ -38,23 +38,27 @@ sort order. Holding a prefix keeps its position. The result is re-checked with
 ``check-dex-strings.py`` and the patch is refused if the table is out of order.
 
 Usage:
-    patch-mqtt-trust.py SRC.apk DST.apk [--force]
+    MQTT_CERT_SHA256=<reviewed DER digest> patch-mqtt-trust.py SRC.apk DST.apk [--force]
 """
 
 import argparse
 import base64
 import hashlib
 from importlib import import_module
+import os
 import struct
 import sys
 import zipfile
 import zlib
 from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from cryptography import x509
+from cryptography.hazmat.primitives.serialization import Encoding
 
 apk_io = import_module("apk-io")
 check_dex_strings = import_module("check-dex-strings")
 repack_apk = apk_io.repack
-dex_strings = check_dex_strings.dex_strings
 mutf8_units = check_dex_strings.mutf8_units
 verify_dex_integrity = check_dex_strings.verify_dex_integrity
 
@@ -77,17 +81,17 @@ def refresh_dex_header(dex: bytearray) -> None:
     dex[8:12] = struct.pack("<I", zlib.adler32(bytes(dex[12:])) & 0xFFFFFFFF)
 
 
-def build_replacement(pin: str, previous: str | None, following: str | None) -> str:
+def build_replacement(pin: str, previous: bytes | None, following: bytes | None) -> str:
     """Return a same-length replacement for `pin` that keeps its sort position.
 
-    ART requires `previous <= replacement <= following` in UTF-16 code point
+    ART requires `previous < replacement < following` in UTF-16 code point
     order. The neighbours are other Base64 PEM blobs and `pin` is a prefix of the
     string above it, so holding a prefix of `pin` satisfies both bounds. Grow the
     prefix until they hold; the shortest prefix that works also leaves the fewest
     decodable bytes behind.
     """
-    floor = mutf8_units(previous.encode()) if previous is not None else None
-    ceiling = mutf8_units(following.encode()) if following is not None else None
+    floor = mutf8_units(previous) if previous is not None else None
+    ceiling = mutf8_units(following) if following is not None else None
     pin_units = mutf8_units(pin.encode())
     for keep in range(1, len(pin)):
         head = pin[:keep]
@@ -95,9 +99,9 @@ def build_replacement(pin: str, previous: str | None, following: str | None) -> 
         if len(mutf8_units(candidate.encode())) != len(pin_units):
             continue
         units = mutf8_units(candidate.encode())
-        if floor is not None and units < floor:
+        if floor is not None and units <= floor:
             continue
-        if ceiling is not None and units > ceiling:
+        if ceiling is not None and units >= ceiling:
             continue
         return candidate
     msg = (
@@ -112,72 +116,55 @@ PEM_HEADER = b"LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0t"
 BASE64_ALPHABET = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/="  # pragma: allowlist secret
 
 
-def is_pinned_certificate(raw: bytes) -> bool:
-    """Return True when `raw` is a Base64 PEM certificate literal.
-
-    The app embeds several certificates (a truncated copy, a QA CA); only the
-    full-length PEM blobs are the pins.
-    """
-    kept = bytes(c for c in raw if c in BASE64_ALPHABET)
-    if len(kept) < 200:
+def is_pinned_certificate(raw: bytes, expected: str) -> bool:
+    """Accept only a single, complete X.509 certificate with the reviewed DER digest."""
+    if not raw.startswith(PEM_HEADER):
         return False
-    padded = kept + b"=" * (-len(kept) % 4)
     try:
-        decoded = base64.b64decode(padded)
+        pem = base64.b64decode(b"".join(raw.split()), validate=True)
+        lines = pem.strip().splitlines()
+        if lines[0] != b"-----BEGIN CERTIFICATE-----" or lines[-1] != b"-----END CERTIFICATE-----":
+            return False
+        der = base64.b64decode(b"".join(lines[1:-1]), validate=True)
+        if hashlib.sha256(der).hexdigest() != expected:
+            return False
+        return x509.load_der_x509_certificate(der).public_bytes(Encoding.DER) == der
     except ValueError:
         return False
-    return decoded.startswith(b"-----BEGIN CERTIFICATE-----")
 
 
-def patch_dex(data: bytes) -> tuple[bytes, list[str], list[str]]:
-    """Return (patched dex, replacements, pinned strings) for one dex."""
-    strings = dex_strings(data)
-    patches: list[tuple[bytes, str]] = []
+def patch_dex(data: bytes, expected: str) -> bytes | None:
+    """Return None only for a valid DEX with no matching certificate."""
+    entries = check_dex_strings.string_entries(data)
+    if not verify_dex_integrity(data):
+        raise PatchError("invalid input DEX checksum or signature")
+    previous = None
+    match = None
+    for index, (_, raw) in enumerate(entries):
+        units = mutf8_units(raw)
+        if previous is not None and previous >= units:
+            raise PatchError("duplicate or unordered string_ids")
+        previous = units
+        if is_pinned_certificate(raw, expected):
+            if match is not None:
+                raise PatchError("ambiguous certificate match")
+            match = index
+    if match is None:
+        return None
 
-    for index, raw in enumerate(strings):
-        if PEM_HEADER not in raw or not is_pinned_certificate(raw):
-            continue
-        pin = raw.decode("utf-8", "replace")
-        previous = strings[index - 1].decode("utf-8", "replace") if index > 0 else None
-        following = strings[index + 1].decode("utf-8", "replace") if index + 1 < len(strings) else None
-        patches.append((build_replacement(pin, previous, following).encode(), pin))
-
-    if not patches:
-        msg = "no hardcoded MQTT certificate found in this dex"
-        raise PatchError(msg)
-
+    offset, raw = entries[match]
+    before = entries[match - 1][1] if match else None
+    after = entries[match + 1][1] if match + 1 < len(entries) else None
+    replacement = build_replacement(raw.decode("ascii"), before, after).encode("ascii")
+    if len(replacement) != len(raw) or replacement == raw:
+        raise PatchError("invalid replacement")
     patched = bytearray(data)
-    replacements, pins = [], []
-    for replacement, pin in patches:
-        patched = bytearray(bytes(patched).replace(pin.encode(), replacement))
-        replacements.append(replacement.decode("ascii", "replace"))
-        pins.append(pin)
-    if len(patched) != len(data):
-        msg = "dex size changed, refusing to write"
-        raise PatchError(msg)
+    patched[offset : offset + len(raw)] = replacement
     refresh_dex_header(patched)
-    return bytes(patched), replacements, pins
-
-
-def patch_apk(src: Path, dst: Path, patches: dict[str, bytes]) -> None:
-    """Copy `src` to `dst`, swapping in the patched dex entries."""
-    repack_apk(src, dst, patches)
-
-
-def verify(dst: Path, pins: list[str], replacements: list[str]) -> bool:
-    """Confirm every pin is gone and every dex still has a sorted string table."""
-    with zipfile.ZipFile(dst) as archive:
-        blobs = {name: archive.read(name) for name in archive.namelist() if name.endswith(".dex")}
-    for name, blob in blobs.items():
-        if any(pin.encode() in blob for pin in pins):
-            return False
-        if not verify_dex_integrity(blob):
-            return False
-        keys = [mutf8_units(raw) for raw in dex_strings(blob)]
-        if any(previous > current for previous, current in zip(keys, keys[1:])):
-            msg = f"{name}: string_ids are no longer sorted, refusing to report success"
-            raise PatchError(msg)
-    return any(replacement.rstrip().encode() in blob for blob in blobs.values() for replacement in replacements)
+    result = bytes(patched)
+    if not verify_dex_integrity(result) or check_dex_strings.check(result, "patched"):
+        raise PatchError("invalid output DEX")
+    return result
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -188,52 +175,47 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--force", action="store_true", help="overwrite an existing output file")
     args = parser.parse_args(argv)
 
-    if args.dst.exists():
-        if not args.force:
-            print(f"error: {args.dst} exists (use --force)", file=sys.stderr)
-            return 1
-        args.dst.unlink()
+    expected = os.environ.get("MQTT_CERT_SHA256", "").lower()
+    if len(expected) != 64 or any(c not in "0123456789abcdef" for c in expected):
+        parser.error("set MQTT_CERT_SHA256 to the reviewed MQTT certificate SHA-256 (hex)")
+    if args.src.resolve() == args.dst.resolve() or (args.dst.exists() and not args.force):
+        parser.error("use a distinct output path or --force to replace an existing output")
 
     patches: dict[str, bytes] = {}
-    replacements: list[str] = []
-    pins: list[str] = []
+    seen: set[str] = set()
     try:
         with zipfile.ZipFile(args.src) as archive:
             for info in archive.infolist():
-                if not info.filename.endswith(".dex"):
+                name = info.filename
+                if not name.endswith(".dex"):
                     continue
-                data = archive.read(info)
+                if name in seen:
+                    raise PatchError(f"duplicate archive entry: {name}")
+                seen.add(name)
                 try:
-                    patched, found, removed = patch_dex(data)
-                except PatchError:
-                    continue
-                patches[info.filename] = patched
-                replacements.extend(found)
-                pins.extend(removed)
-                print(f"patched {len(removed)} MQTT certificate pin(s) in {info.filename}")
+                    patched = patch_dex(archive.read(info), expected)
+                except (PatchError, ValueError, struct.error) as exc:
+                    raise PatchError(f"{name}: {exc}") from exc
+                if patched is not None:
+                    if patches:
+                        raise PatchError("certificate found in multiple DEX files")
+                    patches[name] = patched
 
         if not patches:
-            msg = (
-                "no hardcoded MQTT certificate found in any classes*.dex. Ecovacs "
-                "has changed it; this tool only neutralises a Base64 PEM literal "
-                "that keeps its sorted position in string_ids."
-            )
-            raise PatchError(msg)
-        patch_apk(args.src, args.dst, patches)
-    except (PatchError, OSError, zipfile.BadZipFile, IndexError, UnicodeDecodeError) as exc:
+            raise PatchError("no matching MQTT certificate")
+        args.dst.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=args.dst.parent) as tmp:
+            output = Path(tmp) / "checked.apk"
+            repack_apk(args.src, output, patches)
+            with zipfile.ZipFile(output) as archive:
+                for name, data in patches.items():
+                    if archive.read(name) != data:
+                        raise PatchError(f"{name}: output differs from validated DEX")
+            output.replace(args.dst)
+    except (PatchError, OSError, KeyError, zipfile.BadZipFile) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-
-    print(f"patched {args.src.name} -> {args.dst}")
-    try:
-        ok = verify(args.dst, pins, replacements)
-    except PatchError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 1
-    if not ok:
-        print("error: post-patch verification failed", file=sys.stderr)
-        return 1
-    print(f"verified: {len(pins)} pin(s) neutralised, string_ids still sorted")
+    print(f"verified {args.dst}: one matching certificate in {next(iter(patches))}")
     return 0
 
 
