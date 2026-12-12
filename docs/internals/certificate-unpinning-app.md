@@ -55,12 +55,12 @@ robot, because those commands are relayed over MQTT.
 [`scripts/app/create-unpinned-app.sh`](https://github.com/MVladislav/bumper/blob/main/scripts/app/create-unpinned-app.sh)
 writes the installable APKs to `data/<app-name>/`.
 
-Before running the build, export these environment variables. The build stops
-if required values are missing.
+Export `SIGNING_PASS` before running the build. `APK_SHA256` is optional.
 
-- **APK_SHA256** is the 64-digit hexadecimal SHA-256 of the entire APK or XAPK
-  download. Obtain it from an independently trusted release or a verified copy.
-  A checksum calculated from the same unverified download cannot establish its origin.
+- **APK_SHA256** verifies the entire APK or XAPK before unpacking. Use the
+  64-digit hexadecimal SHA-256 from an independently trusted source. A malformed
+  or mismatched value stops the build. If the variable is unset or empty, the
+  build warns and continues without verifying the download.
 - **SIGNING_PASS** is the password for the local signing key. Use a unique
   password for new keys. For an existing key, supply its current password.
   If a previous build created root-owned files, restore ownership of the key
@@ -71,8 +71,7 @@ MQTT detection uses the original Base64 PEM prefix heuristic. It requires no
 certificate file or fingerprint. The build rejects multiple candidates, but a
 single unrelated certificate can still match.
 
-The container runs as your user. It checks the download before unpacking and
-runs Android's `apksigner verify` on each signed split before copying it out.
+The container runs as your user. It runs Android's `apksigner verify` on each signed split before copying it out.
 
 ```sh
 scripts/app/create-unpinned-app.sh

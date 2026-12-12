@@ -21,7 +21,7 @@ KEYS=/keys
 
 APK_URL="${APK_URL:?APK_URL is required}"
 CURL_USER_AGENT="${CURL_USER_AGENT:?CURL_USER_AGENT is required}"
-[[ "${APK_SHA256:-}" =~ ^[[:xdigit:]]{64}$ ]] || { echo "Invalid APK_SHA256" >&2; exit 1; }
+APK_SHA256="${APK_SHA256:-}"
 KS_ALIAS="${KS_ALIAS:?KS_ALIAS is required}"
 KS_PASS="${KS_PASS:?KS_PASS is required}"
 OUT_HOST="${OUT_HOST:?OUT_HOST is required}"
@@ -32,6 +32,12 @@ fail() {
   echo "❌ $*" >&2
   exit 1
 }
+
+if [[ -z "${APK_SHA256}" ]]; then
+  echo "Warning: APK_SHA256 is empty or unset. Skipping download checksum verification." >&2
+elif [[ ! "${APK_SHA256}" =~ ^[[:xdigit:]]{64}$ ]]; then
+  fail "Invalid APK_SHA256: expected 64 hexadecimal digits"
+fi
 
 # ─── SIGNING KEY ─────────────────────────────────────────────────────────────
 # Created once and reused: Android rejects an update signed with a different key,
@@ -65,8 +71,10 @@ mkdir -p "${WORK}"
 echo "💡 Downloading..."
 curl -H "User-Agent: ${CURL_USER_AGENT}" -fsSL "${APK_URL}" -o "${WORK}/${APK_NAME}"
 
-actual="$(sha256sum < "${WORK}/${APK_NAME}")"
-[[ "${actual%% *}" == "${APK_SHA256,,}" ]] || fail "download SHA-256 mismatch"
+if [[ -n "${APK_SHA256}" ]]; then
+  actual="$(sha256sum < "${WORK}/${APK_NAME}")"
+  [[ "${actual%% *}" == "${APK_SHA256,,}" ]] || fail "download SHA-256 mismatch"
+fi
 
 # ─── EXTRACT SPLITS ──────────────────────────────────────────────────────────
 # Extract into WORK and delete the archive, so peak usage does not hold the

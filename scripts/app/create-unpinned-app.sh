@@ -65,7 +65,7 @@ APK_URL='https://d.apkpure.net/b/XAPK/com.eco.global.app?versionCode=141&nc=arm6
 SIGNING_KEY="${REPO_ROOT}/certs/bumper-apk.jks"
 SIGNING_ALIAS='bumper'
 export KS_PASS="${SIGNING_PASS:?Set SIGNING_PASS to the keystore password}"
-: "${APK_SHA256:?Set APK_SHA256 to the trusted APK or XAPK download digest}"
+# Optionally export APK_SHA256 to verify the APK or XAPK before unpacking.
 
 # SKIP_MQTT_CA=1 builds an app that reaches the web API but never a robot.
 SKIP_MQTT_CA="${SKIP_MQTT_CA:-0}"
